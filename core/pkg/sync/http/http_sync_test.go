@@ -803,3 +803,138 @@ func TestHTTPSync_OAuthFolderSecrets(t *testing.T) {
 	require.Equal(t, secretClientID_new, oauthMock.lastParams.Get("client_id"))
 	require.Equal(t, secretClientSecret_new, oauthMock.lastParams.Get("client_secret"))
 }
+
+// statefulClient is a test Client whose response body can be switched between
+// a flag configuration and an empty body, simulating a source that is deleted
+// and later recreated.
+type statefulClient struct {
+	mu   stdsync.Mutex
+	body string
+}
+
+func (c *statefulClient) Do(*http.Request) (*http.Response, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return &http.Response{
+		Header:     buildHeaders(map[string][]string{"Content-Type": {"application/json"}}),
+		Body:       io.NopCloser(strings.NewReader(c.body)),
+		StatusCode: http.StatusOK,
+	}, nil
+}
+
+func (c *statefulClient) setBody(body string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.body = body
+}
+
+const testFlagConfig = `{"flags":{"myFlag":{"state":"ENABLED","defaultVariant":"on","variants":{"on":true}}}}`
+
+func TestHTTPSync_EmptyBodyPublishesEmptyFlagSet(t *testing.T) {
+	client := &statefulClient{body: ""}
+	poller := synctesting.NewMockPoller()
+	httpSync := Sync{
+		uri:         "http://localhost/flags.json",
+		client:      client,
+		poller:      poller,
+		lastBodySHA: "",
+		logger:      logger.NewLogger(nil, false),
+	}
+
+	dataSyncChan := make(chan sync.DataSync, 10)
+	ctx := context.Background()
+
+	go func() {
+		if err := httpSync.Sync(ctx, dataSyncChan); err != nil {
+			t.Errorf("unexpected sync error: %v", err)
+		}
+	}()
+
+	// an empty initial response must be published as a valid empty flag
+	// definition, not as an unparseable empty string
+	select {
+	case data := <-dataSyncChan:
+		require.Equal(t, emptyFlagSet, data.FlagData)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for the initial sync")
+	}
+}
+
+func TestHTTPSync_DeletionPublishesEmptyFlagSetAndRecreationSyncs(t *testing.T) {
+	client := &statefulClient{body: testFlagConfig}
+	poller := synctesting.NewMockPoller()
+	httpSync := Sync{
+		uri:         "http://localhost/flags.json",
+		client:      client,
+		poller:      poller,
+		lastBodySHA: "",
+		logger:      logger.NewLogger(nil, false),
+	}
+
+	dataSyncChan := make(chan sync.DataSync, 10)
+	ctx := context.Background()
+
+	go func() {
+		if err := httpSync.Sync(ctx, dataSyncChan); err != nil {
+			t.Errorf("unexpected sync error: %v", err)
+		}
+	}()
+
+	// initial fetch
+	select {
+	case data := <-dataSyncChan:
+		require.Equal(t, testFlagConfig, data.FlagData)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for the initial sync")
+	}
+
+	// the source is deleted: the next poll must clear the source's flags
+	client.setBody("")
+	poller.Tick()
+	select {
+	case data := <-dataSyncChan:
+		require.Equal(t, emptyFlagSet, data.FlagData)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for the deletion sync")
+	}
+
+	// while the source stays empty, no further updates may be published
+	poller.Tick()
+	select {
+	case data := <-dataSyncChan:
+		t.Fatalf("unexpected sync published while the source is still empty: %+v", data)
+	case <-time.After(500 * time.Millisecond):
+	}
+
+	// the source is recreated: the next poll must publish the configuration again
+	client.setBody(testFlagConfig)
+	poller.Tick()
+	select {
+	case data := <-dataSyncChan:
+		require.Equal(t, testFlagConfig, data.FlagData)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for the recreation sync")
+	}
+}
+
+func TestHTTPSync_ResyncEmptyBodyPublishesEmptyFlagSet(t *testing.T) {
+	client := &statefulClient{body: ""}
+	httpSync := Sync{
+		uri:         "http://localhost/flags.json",
+		client:      client,
+		poller:      synctesting.NewMockPoller(),
+		lastBodySHA: "",
+		logger:      logger.NewLogger(nil, false),
+	}
+
+	dataSyncChan := make(chan sync.DataSync, 1)
+	err := httpSync.ReSync(context.Background(), dataSyncChan)
+	require.NoError(t, err)
+
+	select {
+	case data := <-dataSyncChan:
+		require.Equal(t, emptyFlagSet, data.FlagData)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for the resync")
+	}
+}
