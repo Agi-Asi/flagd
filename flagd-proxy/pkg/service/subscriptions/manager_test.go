@@ -285,6 +285,32 @@ func Test_watchResource_SyncHandlerDoesNotExist(_ *testing.T) {
 	syncStore.watchResource(target)
 }
 
+func Test_cleanupOnce_multiplexerWithoutStartedWatcher(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	syncStore := NewManager(ctx, logger.NewLogger(nil, false))
+
+	target := "test-target"
+	// a multiplexer whose watcher never started (cancelFunc still nil): this is
+	// the state left behind when the only subscription is cancelled before
+	// watchResource had a chance to assign cancelFunc
+	syncStore.mu.Lock()
+	syncStore.multiplexers[target] = &multiplexer{
+		subs: map[interface{}]storedChannels{},
+		mu:   &sync.RWMutex{},
+	}
+	syncStore.mu.Unlock()
+
+	// must not panic and must remove the dead entry
+	syncStore.cleanupOnce()
+
+	syncStore.mu.Lock()
+	defer syncStore.mu.Unlock()
+	if syncStore.multiplexers[target] != nil {
+		t.Error("multiplexer without a started watcher has not been removed by cleanup")
+	}
+}
+
 func Test_watchResource_Cleanup(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
