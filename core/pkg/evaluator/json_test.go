@@ -423,6 +423,27 @@ func TestGetState_Valid_ContainsFlag(t *testing.T) {
 	}
 }
 
+func TestSetState_EmptyFlagDefinition_ClearsStore(t *testing.T) {
+	flagStore := store.NewFlags()
+	evaluator := flagdEvaluator.NewJSON(logger.NewLogger(nil, false), flagStore)
+	const source = "testSource"
+
+	// set state with a valid flag definition
+	err := evaluator.SetState(sync.DataSync{FlagData: ValidFlags, Source: source})
+	require.NoError(t, err)
+
+	_, _, err = flagStore.Get(context.Background(), "validFlag", &store.Selector{})
+	require.NoError(t, err)
+
+	// an empty flag definition (as published by sync providers on source
+	// deletion) must replace all flags of the source with none
+	err = evaluator.SetState(sync.DataSync{FlagData: `{"flags":{}}`, Source: source})
+	require.NoError(t, err)
+
+	_, _, err = flagStore.Get(context.Background(), "validFlag", &store.Selector{})
+	require.Error(t, err)
+}
+
 func TestSetState_Invalid_Error(t *testing.T) {
 	evaluator := flagdEvaluator.NewJSON(logger.NewLogger(nil, false), store.NewFlags())
 
