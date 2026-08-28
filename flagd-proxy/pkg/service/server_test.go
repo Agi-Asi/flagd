@@ -258,3 +258,11 @@ func watchForGoAway(framer *http2.Framer, write func(func() error)) (<-chan stru
 	}()
 	return serverReady, enhanceYourCalm
 }
+
+// TestShutdownWithoutStartedServer verifies that Shutdown does not panic when
+// the gRPC server was never created, which can happen if termination arrives
+// while startServer is still binding the listener.
+func TestShutdownWithoutStartedServer(t *testing.T) {
+	s := &Server{}
+	s.Shutdown() // must not panic
+}
