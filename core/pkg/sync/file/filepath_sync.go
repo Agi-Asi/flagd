@@ -56,8 +56,10 @@ func NewFileSync(uri string, watchType string, logger *logger.Logger) *Sync {
 	}
 }
 
-// default state is used to prevent EOF errors when handling filepath delete events + empty files
-const defaultState = "{}"
+// defaultState is published when a watched file is deleted or empty. It must be
+// a valid, empty flag definition (`{"flags":{}}` rather than `{}`), so the store
+// replaces the source's flags with none instead of failing to parse the payload.
+const defaultState = `{"flags":{}}`
 
 func (fs *Sync) ReSync(ctx context.Context, dataSync chan<- sync.DataSync) error {
 	fs.sendDataSync(ctx, dataSync)
