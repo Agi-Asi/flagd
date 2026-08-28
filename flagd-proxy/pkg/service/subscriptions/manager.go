@@ -220,16 +220,32 @@ func (s *Coordinator) cleanup() {
 		case <-s.ctx.Done():
 			return
 		case <-time.After(5 * time.Second):
-			s.mu.Lock()
-			for k, v := range s.multiplexers {
-				// delete any multiplexers with 0 active subscriptions through cancelling its context
-				s.logger.Debug(fmt.Sprintf("multiplexer for target %s has %d subscriptions", k, len(v.subs)))
-				if len(v.subs) == 0 {
-					s.logger.Debug(fmt.Sprintf("shutting down multiplexer %s", k))
-					s.multiplexers[k].cancelFunc()
-				}
+			s.cleanupOnce()
+		}
+	}
+}
+
+// cleanupOnce removes multiplexers without active subscriptions. Called on a
+// fixed interval by cleanup, and directly by tests.
+func (s *Coordinator) cleanupOnce() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.multiplexers {
+		// delete any multiplexers with 0 active subscriptions through cancelling its context
+		s.logger.Debug(fmt.Sprintf("multiplexer for target %s has %d subscriptions", k, len(v.subs)))
+		if len(v.subs) == 0 {
+			s.logger.Debug(fmt.Sprintf("shutting down multiplexer %s", k))
+			if v.cancelFunc != nil {
+				// watcher is running; cancelling its context triggers the async
+				// removal of the multiplexer
+				v.cancelFunc()
+			} else {
+				// the watcher goroutine never assigned cancelFunc (the last
+				// subscription was cancelled before watchResource started), so
+				// there is no context to cancel; drop the entry directly to
+				// avoid leaving a dead multiplexer behind
+				delete(s.multiplexers, k)
 			}
-			s.mu.Unlock()
 		}
 	}
 }
