@@ -38,6 +38,12 @@ type Sync struct {
 	oauthCredential *oauthCredentialHandler
 }
 
+// emptyFlagSet is published when the source stops serving a configuration
+// (e.g. a 200 response with an empty body). It is a valid, empty flag
+// definition: the store replaces all flags of this source with none, matching
+// the file sync's behavior when a watched file is deleted.
+const emptyFlagSet = `{"flags":{}}`
+
 type oauthCredentialHandler struct {
 	clientId           string
 	clientSecret       string
@@ -94,6 +100,11 @@ func (hs *Sync) ReSync(ctx context.Context, dataSync chan<- sync.DataSync) error
 	if err != nil {
 		return err
 	}
+	if msg == "" {
+		// the source serves no configuration; publish an empty flag set so the
+		// store does not keep flags from an earlier state of the source
+		msg = emptyFlagSet
+	}
 	dataSync <- sync.DataSync{FlagData: msg, Source: hs.uri}
 	return nil
 }
@@ -115,6 +126,11 @@ func (hs *Sync) Sync(ctx context.Context, dataSync chan<- sync.DataSync) error {
 	if err != nil {
 		return err
 	}
+	if fetch == "" {
+		// the source serves no configuration; publish an empty flag set so the
+		// store does not keep flags from an earlier state of the source
+		fetch = emptyFlagSet
+	}
 
 	// Set ready state
 	hs.ready.Store(true)
@@ -133,7 +149,17 @@ func (hs *Sync) Sync(ctx context.Context, dataSync chan<- sync.DataSync) error {
 		}
 
 		if body == "" && !noChange {
-			hs.logger.Debug("configuration deleted")
+			// The source no longer serves a configuration. Publish an empty
+			// flag set so the store drops this source's flags (full-snapshot
+			// semantics, matching the file sync), and reset the change
+			// detection state so a recreated configuration is treated as a
+			// creation rather than being skipped as unchanged.
+			if previousBodySHA != "" {
+				hs.logger.Debug("configuration deleted")
+				dataSync <- sync.DataSync{FlagData: emptyFlagSet, Source: hs.uri}
+				hs.lastBodySHA = ""
+				hs.eTag = ""
+			}
 			return
 		}
 
