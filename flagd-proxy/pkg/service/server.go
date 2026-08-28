@@ -92,8 +92,12 @@ func (s *Server) Serve(ctx context.Context, svcConf service.Configuration) error
 func (s *Server) Shutdown() {
 	s.metricServerReady = false
 
-	// Stop the GRPc server gracefully
-	s.grpcServer.GracefulStop()
+	// Stop the gRPC server gracefully. GracefulStop on a nil server would
+	// panic, which can happen when termination arrives while the listener is
+	// still binding (startServer has not created the server yet).
+	if s.grpcServer != nil {
+		s.grpcServer.GracefulStop()
+	}
 }
 
 // keepalive policy so provider pings on the long-lived SyncFlags stream aren't rejected with GOAWAY ENHANCE_YOUR_CALM
